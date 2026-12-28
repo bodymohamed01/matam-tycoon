@@ -33,13 +33,27 @@ jobs:
             android/app/src/main/assets/www/
           du -sh android/app/src/main/assets/www
 
-      - name: Build debug APK
+      - name: Decode the release keystore
+        env:
+          KS_B64: ${{ secrets.MATAM_KEYSTORE_B64 }}
+        run: |
+          set -e
+          if [ -z "$KS_B64" ]; then echo "missing MATAM_KEYSTORE_B64 secret"; exit 1; fi
+          printf '%s' "$KS_B64" | base64 -d > "$RUNNER_TEMP/matam.jks"
+          ls -la "$RUNNER_TEMP/matam.jks"
+
+      - name: Build signed release APK
         working-directory: android
-        run: gradle assembleDebug --no-daemon --stacktrace
+        env:
+          MATAM_KEYSTORE: ${{ runner.temp }}/matam.jks
+          MATAM_KEYSTORE_PASSWORD: ${{ secrets.MATAM_KEYSTORE_PASSWORD }}
+          MATAM_KEY_ALIAS: ${{ secrets.MATAM_KEY_ALIAS }}
+          MATAM_KEY_PASSWORD: ${{ secrets.MATAM_KEY_PASSWORD }}
+        run: gradle assembleRelease --no-daemon --stacktrace
 
       - name: Collect APK
         run: |
-          cp android/app/build/outputs/apk/debug/app-debug.apk matam-tycoon.apk
+          cp android/app/build/outputs/apk/release/app-release.apk matam-tycoon.apk
           ls -la matam-tycoon.apk
 
       - name: Verify APK contents
@@ -66,5 +80,5 @@ jobs:
         with:
           tag_name: apk-build-${{ github.run_number }}
           name: "مطعم الأصيل — بناء ${{ github.run_number }}"
-          body: "APK تجريبي للعبة مطعم الأصيل. حمّل الملف وثبّته على أندرويد 8+."
+          body: "APK لعبة مطعم الأصيل — موقّع بمفتاح إصدار ثابت، ثبّته على أندرويد 8+."
           files: matam-tycoon.apk
