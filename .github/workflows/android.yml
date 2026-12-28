@@ -54,8 +54,8 @@ jobs:
           unzip -l matam-tycoon.apk | grep -E "assets/www/(index.html|src/main.js|vendor/three.module.js)" || true
           echo "models: $(unzip -l matam-tycoon.apk | grep -c 'assets/www/assets/models/')"
           echo "== signature =="
-          unzip -l matam-tycoon.apk | grep -E "META-INF/.*(RSA|SF|MF)" || true
-          keytool -printcert -jarfile matam-tycoon.apk | head -12
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | tail -1)
+          "$APKSIGNER" verify --print-certs matam-tycoon.apk
 
       - uses: actions/upload-artifact@v4
         with:
