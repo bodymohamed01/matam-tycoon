@@ -2,11 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as skeletonClone } from 'three/addons/utils/SkeletonUtils.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 /* ================= assets ================= */
 const PACK = { rk: 'kaykit-restaurant-bits', fb: 'kaykit-furniture-bits', fk: 'kenney-food-kit', mc: 'kenney-mini-characters' };
@@ -29,8 +25,17 @@ const NEED = {
 /* ================= renderer ================= */
 const canvas = document.getElementById('scene');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-renderer.shadowMap.enabled = true;
+const QUALITY = {
+  low:  { dpr: 1.0,  shadows: false, dust: false, steam: false },
+  med:  { dpr: 1.25, shadows: false, dust: true,  steam: true  },
+  high: { dpr: 1.5,  shadows: true,  dust: true,  steam: true  }
+};
+const params = new URLSearchParams(location.search);
+let qName = params.get('q') || 'med';
+if (!QUALITY[qName]) qName = 'med';
+let Q = QUALITY[qName];
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, Q.dpr));
+renderer.shadowMap.enabled = Q.shadows;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.02;
@@ -102,6 +107,7 @@ async function loadAll() {
 }
 
 const _b = new THREE.Box3(), _s = new THREE.Vector3(), _c = new THREE.Vector3();
+const blobs = [];   // cheap fake shadows, merged into one instanced draw call
 function spawn(key, o = {}) {
   const src = proto[key];
   if (!src) { console.warn('missing', key); return null; }
@@ -147,6 +153,11 @@ function spawn(key, o = {}) {
   obj.position.z += (o.z || 0) - _c.z;
   obj.position.y += (o.y || 0) - _b.min.y;
   (o.parent || root).add(obj);
+  if (!o.noBlob) {
+    const bb = new THREE.Box3().setFromObject(obj);
+    const w = bb.max.x - bb.min.x, d = bb.max.z - bb.min.z;
+    blobs.push({ x: (bb.min.x + bb.max.x) / 2, z: (bb.min.z + bb.max.z) / 2, r: Math.max(w, d) * 0.62 });
+  }
   return obj;
 }
 
@@ -155,8 +166,8 @@ scene.add(new THREE.HemisphereLight(0xffd6a8, 0x34220f, 0.42));
 
 const sun = new THREE.DirectionalLight(0xffd7ad, 2.6);
 sun.position.set(10, 14, 12);
-sun.castShadow = true;
-sun.shadow.mapSize.set(2048, 2048);
+sun.castShadow = Q.shadows;
+sun.shadow.mapSize.set(1024, 1024);
 sun.shadow.camera.near = 1;
 sun.shadow.camera.far = 70;
 const S = 16;
@@ -340,7 +351,10 @@ function buildDining() {
 const chars = [];
 function person(key, x, z, ry, h = 1.62) {
   const p = spawn(key, { x, z, ry, fit: { w: h * 0.5, h, d: h * 0.5 } });
-  if (p) chars.push({ obj: p, phase: Math.random() * 6.28 });
+  if (p) {
+    p.traverse(n => { n.userData.dyn = true; });
+    chars.push({ obj: p, phase: Math.random() * 6.28 });
+  }
   return p;
 }
 
@@ -394,6 +408,96 @@ function buildSteam(x, z, y) {
   return p;
 }
 
+/* ============ draw-call reduction: merge static meshes ============ */
+function mergeStatic() {
+  const byMat = new Map();
+  root.traverse(o => {
+    if (!o.isMesh || o.userData.dyn || o.isInstancedMesh) return;
+    const m = o.material;
+    const k = (m.map ? m.map.uuid : 'nomap') + '|' + m.color.getHexString() + '|' + (m.emissive ? m.emissive.getHexString() : '') + '|' + (m.transparent ? 't' : 'o');
+    if (!byMat.has(k)) byMat.set(k, []);
+    byMat.get(k).push(o);
+  });
+  const out = new THREE.Group();
+  let before = 0, after = 0;
+  for (const [, meshes] of byMat) {
+    before += meshes.length;
+    if (meshes.length < 3) { after += meshes.length; continue; }
+    try {
+      const geos = [];
+      for (const m of meshes) {
+        const g = m.geometry.clone();
+        for (const name of Object.keys(g.attributes))
+          if (name !== 'position' && name !== 'normal' && name !== 'uv') g.deleteAttribute(name);
+        if (!g.attributes.normal) g.computeVertexNormals();
+        if (!g.attributes.uv) g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+        g.morphAttributes = {};
+        g.applyMatrix4(m.matrixWorld);
+        geos.push(g);
+      }
+      const mg = mergeGeometries(geos, false);
+      if (!mg) { after += meshes.length; continue; }
+      const mesh = new THREE.Mesh(mg, meshes[0].material);
+      mesh.castShadow = meshes[0].castShadow;
+      mesh.receiveShadow = true;
+      mesh.matrixAutoUpdate = false;
+      out.add(mesh);
+      after += 1;
+      meshes.forEach(m => m.parent && m.parent.remove(m));
+      geos.forEach(g => g.dispose());
+    } catch (e) { after += meshes.length; }
+  }
+  root.add(out);
+  console.log('MESHES', before, '->', after);
+}
+
+function buildBlobs() {
+  if (!blobs.length) return;
+  const size = 64;
+  const cv = document.createElement('canvas'); cv.width = cv.height = size;
+  const ctx = cv.getContext('2d');
+  const g = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+  g.addColorStop(0, 'rgba(0,0,0,0.55)');
+  g.addColorStop(0.55, 'rgba(0,0,0,0.28)');
+  g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const geo = new THREE.PlaneGeometry(1, 1);
+  geo.rotateX(-Math.PI / 2);
+  const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, opacity: 0.85 });
+  const inst = new THREE.InstancedMesh(geo, mat, blobs.length);
+  const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), pos = new THREE.Vector3();
+  blobs.forEach((b, i) => {
+    pos.set(b.x, 0.02, b.z);
+    sc.set(b.r * 2.1, 1, b.r * 2.1);
+    m4.compose(pos, q, sc);
+    inst.setMatrixAt(i, m4);
+  });
+  inst.instanceMatrix.needsUpdate = true;
+  inst.renderOrder = 1;
+  root.add(inst);
+}
+
+/* ================= fps meter ================= */
+let fpsEl = null, fpsAcc = 0, fpsFrames = 0, fpsVal = 0, autoChecked = false, lastFrameTs = 0;
+if (params.has('fps')) {
+  fpsEl = document.createElement('div');
+  fpsEl.id = 'fps';
+  fpsEl.style.cssText = 'position:fixed;top:8px;left:8px;z-index:99;font:700 12px/1.4 ui-monospace,monospace;color:#9dffa8;background:rgba(0,0,0,.6);padding:4px 8px;border-radius:8px;pointer-events:none';
+  fpsEl.textContent = 'fps …';
+  document.body.appendChild(fpsEl);
+}
+function stepQualityDown() {
+  if (qName === 'low') return;
+  qName = 'low'; Q = QUALITY.low;
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, Q.dpr));
+  renderer.setSize(window.innerWidth, window.innerHeight, false);
+  if (dust) dust.visible = false;
+  if (steam) steam.visible = false;
+  console.log('QUALITY -> low');
+}
+
 /* ================= camera ================= */
 function frameCamera() {
   const box = new THREE.Box3().setFromObject(root);
@@ -442,23 +546,9 @@ function frameCamera() {
 }
 
 /* ================= post ================= */
-let composer, gtao;
-function buildPost() {
-  composer = new EffectComposer(renderer);
-  composer.addPass(new RenderPass(scene, camera));
-  gtao = new GTAOPass(scene, camera, window.innerWidth, window.innerHeight);
-  gtao.output = GTAOPass.OUTPUT.Default;
-  gtao.blendIntensity = 0.9;
-  gtao.updateGtaoMaterial({ radius: 0.5, distanceExponent: 1.6, thickness: 1.2, scale: 1.0, samples: 16, distanceFallOff: 1.0, screenSpaceRadius: false });
-  gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 5, radiusExponent: 1, rings: 2, samples: 16 });
-  composer.addPass(gtao);
-  composer.addPass(new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.26, 0.7, 0.88));
-  composer.addPass(new OutputPass());
-}
 function resize() {
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, Q.dpr));
   renderer.setSize(window.innerWidth, window.innerHeight, false);
-  if (composer) composer.setSize(window.innerWidth, window.innerHeight);
-  if (gtao) gtao.setSize(window.innerWidth, window.innerHeight);
   frameCamera();
 }
 window.addEventListener('resize', resize);
@@ -469,6 +559,19 @@ let dust, steam;
 function animate() {
   requestAnimationFrame(animate);
   const t = clock.getElapsedTime();
+  const nowMs = performance.now();
+  const dtms = lastFrameTs ? Math.min(nowMs - lastFrameTs, 250) : 16;
+  lastFrameTs = nowMs;
+  fpsAcc += dtms / 1000; fpsFrames += 1;
+  if (fpsAcc >= 0.5) {
+    fpsVal = Math.round(fpsFrames / fpsAcc);
+    if (fpsEl) fpsEl.textContent = 'fps ' + fpsVal + ' · ' + qName;
+    if (!autoChecked && t > 3.5) {
+      autoChecked = true;
+      if (fpsVal < 45) stepQualityDown();
+    }
+    fpsAcc = 0; fpsFrames = 0;
+  }
   chars.forEach(c => {
     const o = c.obj;
     o.position.y = Math.sin(t * 1.05 + c.phase) * 0.012;
@@ -495,7 +598,7 @@ function animate() {
     }
     p.needsUpdate = true;
   }
-  composer.render();
+  renderer.render(scene, camera);
 }
 
 (async function boot() {
@@ -505,13 +608,17 @@ function animate() {
   buildKitchen();
   buildDining();
   buildPeople();
+  mergeStatic();
+  buildBlobs();
   dust = buildDust();
   steam = buildSteam(10.6, 1.9, 1.05);
-  buildPost();
+  if (!Q.dust && dust) dust.visible = false;
+  if (!Q.steam && steam) steam.visible = false;
   resize();
   animate();
   const l = document.getElementById('loader');
   if (l) { l.classList.add('hide'); setTimeout(() => l.remove(), 700); }
+  window.__renderInfo = () => ({ calls: renderer.info.render.calls, tris: renderer.info.render.triangles, q: qName, dpr: renderer.getPixelRatio(), fps: fpsVal });
   window.__ready = true;
 })().catch(e => {
   console.error(e);
