@@ -42,6 +42,21 @@ jobs:
           cp android/app/build/outputs/apk/debug/app-debug.apk matam-tycoon.apk
           ls -la matam-tycoon.apk
 
+      - name: Verify APK contents
+        run: |
+          set -e
+          AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt | tail -1)
+          echo "== badging =="
+          "$AAPT" dump badging matam-tycoon.apk | head -20
+          echo "== permissions =="
+          "$AAPT" dump permissions matam-tycoon.apk
+          echo "== bundled game files =="
+          unzip -l matam-tycoon.apk | grep -E "assets/www/(index.html|src/main.js|vendor/three.module.js)" || true
+          echo "models: $(unzip -l matam-tycoon.apk | grep -c 'assets/www/assets/models/')"
+          echo "== signature =="
+          unzip -l matam-tycoon.apk | grep -E "META-INF/.*(RSA|SF|MF)" || true
+          keytool -printcert -jarfile matam-tycoon.apk | head -12
+
       - uses: actions/upload-artifact@v4
         with:
           name: matam-tycoon-apk
