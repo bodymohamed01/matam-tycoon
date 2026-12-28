@@ -210,13 +210,13 @@ function buildFloor() {
       spawn('rk/floor_kitchen', {
         x: T / 2 + ix * T, z: T / 2 + iz * T, y: -0.4,
         fit: { w: T, h: 0.4, d: T },
-        grade: { sat: 0.52, tint: 0xcb8850, lift: 0.40 }
+        grade: { sat: 0.42, tint: 0xa9663a, lift: 0.30 }
       });
 }
 
 function buildWalls() {
   const WT = 0xffffff;
-  const WG = { sat: 0.78, tint: 0xfff8ef, lift: 0.20 };
+  const WG = { sat: 0.82, tint: 0xfffaf3, lift: 0.24 };
   spawn('rk/wall_window_open', { x: 2, z: -0.25, fit: { w: 4, h: ROOM.wallH, d: 0.5 }, tint: WT, grade: WG });
   spawn('rk/wall', { x: 6, z: -0.25, fit: { w: 4, h: ROOM.wallH, d: 0.5 }, tint: WT, grade: WG });
   spawn('rk/wall', { x: 10, z: -0.25, fit: { w: 4, h: ROOM.wallH, d: 0.5 }, tint: WT, grade: WG });
