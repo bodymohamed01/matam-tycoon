@@ -19,6 +19,7 @@
 </script>
 </head>
 <body>
+<div id="labels"></div>
 <div id="stage">
   <canvas id="scene"></canvas>
   <div id="vignette"></div>
@@ -32,14 +33,14 @@
     <div class="brand-text">
       <h1>مطعم الأصيل</h1>
       <div class="lvl">
-        <span>مستوى ٣</span>
-        <div class="xp"><i style="width:62%"></i></div>
+        <span>مستوى <b id="lvl">3</b></span>
+        <div class="xp"><i id="xpbar" style="width:62%"></i></div>
       </div>
     </div>
   </div>
   <div class="pills">
-    <div class="pill coin"><span class="dot"></span><b>1,240</b></div>
-    <div class="pill pearl"><span class="dot"></span><b>3</b></div>
+    <div class="pill coin"><span class="dot"></span><b id="dinars">1,240</b></div>
+    <div class="pill pearl"><span class="dot"></span><b id="pearls">3</b></div>
   </div>
 </header>
 
@@ -68,5 +69,6 @@
     window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}));
   }
 </script>
+<div id="toast"></div>
 </body>
 </html>

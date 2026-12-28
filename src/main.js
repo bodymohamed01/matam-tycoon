@@ -3,6 +3,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as skeletonClone } from 'three/addons/utils/SkeletonUtils.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { createGame } from './game.js';
 
 /* ================= assets ================= */
 const PACK = { rk: 'kaykit-restaurant-bits', fb: 'kaykit-furniture-bits', fk: 'kenney-food-kit', mc: 'kenney-mini-characters' };
@@ -316,6 +317,7 @@ function buildDining() {
     ];
     seats.forEach((s, si) => {
       if (i === 2 && si === 3) return;
+      CHAIRS.push({ x: t.x + s.dx, z: t.z + s.dz, ry: s.ry + Math.PI, tx: t.x, tz: t.z });
       spawn(si === 0 ? 'rk/chair_a' : 'rk/chair_b', {
         x: t.x + s.dx, z: t.z + s.dz, ry: s.ry, fit: { w: 0.78, h: 0.92, d: 0.82 }, tint: 0xdca877
       });
@@ -349,6 +351,7 @@ function buildDining() {
 }
 
 const chars = [];
+const CHAIRS = [];
 function person(key, x, z, ry, h = 1.62) {
   const p = spawn(key, { x, z, ry, fit: { w: h * 0.5, h, d: h * 0.5 } });
   if (p) {
@@ -499,8 +502,21 @@ function stepQualityDown() {
 }
 
 /* ================= camera ================= */
+function visibleBox(group) {
+  const box = new THREE.Box3();
+  group.updateMatrixWorld(true);
+  group.traverse(o => {
+    if (!o.isMesh || o.isInstancedMesh) return;
+    let p = o, vis = true;
+    while (p) { if (p.visible === false) { vis = false; break; } p = p.parent; }
+    if (!vis) return;
+    box.expandByObject(o);
+  });
+  return box;
+}
+
 function frameCamera() {
-  const box = new THREE.Box3().setFromObject(root);
+  const box = visibleBox(root);
   const corners = [];
   for (const x of [box.min.x, box.max.x])
     for (const y of [box.min.y, box.max.y])
@@ -556,9 +572,12 @@ window.addEventListener('resize', resize);
 /* ================= loop ================= */
 const clock = new THREE.Clock();
 let dust, steam;
+let game = null;
+let lastDt = 0;
 function animate() {
   requestAnimationFrame(animate);
   const t = clock.getElapsedTime();
+  const dt = Math.min(t - lastDt, 0.1); lastDt = t;
   const nowMs = performance.now();
   const dtms = lastFrameTs ? Math.min(nowMs - lastFrameTs, 250) : 16;
   lastFrameTs = nowMs;
@@ -598,6 +617,7 @@ function animate() {
     }
     p.needsUpdate = true;
   }
+  if (game) { game.update(dt); game.updateLabels(); }
   renderer.render(scene, camera);
 }
 
@@ -608,6 +628,8 @@ function animate() {
   buildKitchen();
   buildDining();
   buildPeople();
+  game = createGame({ spawn, camera, canvas, chairs: CHAIRS });
+  game.init();
   mergeStatic();
   buildBlobs();
   dust = buildDust();
@@ -618,6 +640,8 @@ function animate() {
   animate();
   const l = document.getElementById('loader');
   if (l) { l.classList.add('hide'); setTimeout(() => l.remove(), 700); }
+  window.__game = game;
+  window.__camera = camera;
   window.__renderInfo = () => ({ calls: renderer.info.render.calls, tris: renderer.info.render.triangles, q: qName, dpr: renderer.getPixelRatio(), fps: fpsVal });
   window.__ready = true;
 })().catch(e => {
